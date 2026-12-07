@@ -1,16 +1,41 @@
 #!/usr/bin/env python3
-import fcntl
-import json
 import os
+import socket
+import sys
+
+APP = "textgrab"
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+SOCKET = os.path.join(RUNTIME, f"{APP}.sock")
+
+
+def wake_running():
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(1)
+            s.connect(SOCKET)
+            s.sendall(f"grab\n{os.environ.get('XDG_ACTIVATION_TOKEN', '')}".encode())
+        return True
+    except OSError:
+        return False
+
+
+# done before the Qt imports, which take most of a cold start, so the shortcut reaches a running instance instantly
+if __name__ == "__main__" and "--background" not in sys.argv and wake_running():
+    sys.exit()
+
+import contextlib
+import fcntl
+import itertools
+import json
 import re
 import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
-from PySide6.QtCore import QPoint, QRect, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFontDatabase,
@@ -23,6 +48,7 @@ from PySide6.QtGui import (
     QRegion,
     QShortcut,
 )
+from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -35,7 +61,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-APP = "textgrab"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP / "config.json"
 MODES = [("smart", "Smart"), ("lines", "Lines"), ("paragraph", "Paragraph"), ("single", "Single line")]
 ACCENT = QColor("#7aa2f7")
@@ -285,6 +310,10 @@ def format_text(paras, mode):
     return FORMATTERS[mode](paras).strip() if paras else ""
 
 
+# keeps OCR threads alive when the overlay is closed mid read, Qt aborts if a running QThread is garbage collected
+JOBS = set()
+
+
 class OcrJob(QThread):
     done = Signal(object)
     failed = Signal(str)
@@ -439,7 +468,10 @@ class Overlay(QWidget):
             final = self.card.edit.toPlainText()
             if final and final != self.copied:
                 copy_to_clipboard(final)
-        QApplication.quit()
+        if self.job:
+            self.job.done.disconnect(self.on_done)
+            self.job.failed.disconnect(self.on_failed)
+        self.close()
 
     def keyPressEvent(self, e):
         keys = {Qt.Key.Key_1 + i: k for i, (k, _) in enumerate(MODES)}
@@ -489,6 +521,8 @@ class Overlay(QWidget):
         self.phase = 0.0
         self.timer.start()
         self.job = OcrJob(self.shot.copy(r), self.lang)
+        JOBS.add(self.job)
+        self.job.finished.connect(lambda job=self.job: JOBS.discard(job))
         self.job.done.connect(self.on_done)
         self.job.failed.connect(self.on_failed)
         self.job.start()
@@ -605,7 +639,61 @@ class Overlay(QWidget):
             self.pill(p, label, QPoint(s.center().x(), y))
 
 
-def grab_screen():
+PORTAL_REQUESTS = itertools.count()
+
+
+def grab_portal():
+    from gi.repository import Gio, GLib
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    token = f"{APP}{os.getpid()}_{next(PORTAL_REQUESTS)}"
+    sender = bus.get_unique_name()[1:].replace(".", "_")
+    handle = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
+    loop, out = GLib.MainLoop(), {}
+
+    def on_response(*args):
+        out["code"], out["res"] = args[5].unpack()
+        loop.quit()
+
+    def on_timeout():
+        out["timeout"] = True
+        loop.quit()
+        return False
+
+    sub = bus.signal_subscribe(
+        "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", handle, None, 0, on_response
+    )
+    timer = None
+    try:
+        bus.call_sync(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Screenshot",
+            "Screenshot",
+            GLib.Variant(
+                "(sa{sv})", ("", {"handle_token": GLib.Variant("s", token), "interactive": GLib.Variant("b", False)})
+            ),
+            None,
+            0,
+            5000,
+            None,
+        )
+        timer = GLib.timeout_add(5000, on_timeout)
+        loop.run()
+    finally:
+        bus.signal_unsubscribe(sub)
+        if timer and "timeout" not in out:
+            GLib.source_remove(timer)
+    if out.get("code") != 0:
+        raise RuntimeError("portal screenshot failed")
+    path = Path(unquote(urlparse(out["res"]["uri"]).path))
+    try:
+        return QImage(str(path))
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def grab_spectacle():
     fd, path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     try:
@@ -613,14 +701,66 @@ def grab_screen():
         img = QImage(path)
     finally:
         os.unlink(path)
+    return img
+
+
+def grab_screen():
+    # the portal is about twice as fast as starting spectacle, which is kept as a fallback
+    try:
+        img = grab_portal()
+    except Exception:
+        img = None
+    if img is None or img.isNull():
+        img = grab_spectacle()
     if img.isNull():
         raise RuntimeError("screenshot failed")
     return img
 
 
+class Resident(QObject):
+    def __init__(self):
+        super().__init__()
+        self.overlay = None
+        QLocalServer.removeServer(SOCKET)
+        self.server = QLocalServer(self)
+        self.server.listen(SOCKET)
+        self.server.newConnection.connect(self.on_connection)
+        # loaded now so the first capture does not pay for it
+        with contextlib.suppress(ImportError):
+            from gi.repository import Gio  # noqa: F401
+
+    def on_connection(self):
+        conn = self.server.nextPendingConnection()
+        if not conn.bytesAvailable():
+            conn.waitForReadyRead(500)
+        msg = bytes(conn.readAll()).decode(errors="replace").split("\n")
+        conn.deleteLater()
+        if msg[0] == "grab":
+            self.grab(msg[1] if len(msg) > 1 else "")
+
+    def grab(self, token=""):
+        if self.overlay:
+            self.overlay.activateWindow()
+            return
+        if token:
+            os.environ["XDG_ACTIVATION_TOKEN"] = token
+        try:
+            shot = grab_screen()
+        except Exception as e:
+            print(f"{APP}: {e}", file=sys.stderr)
+            return
+        self.overlay = Overlay(shot, load_config())
+        self.overlay.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.overlay.destroyed.connect(self.on_closed)
+        self.overlay.showFullScreen()
+        self.overlay.activateWindow()
+
+    def on_closed(self):
+        self.overlay = None
+
+
 def main():
-    lock_path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir()), f"{APP}.lock")
-    with open(lock_path, "w") as lock:
+    with open(os.path.join(RUNTIME, f"{APP}.lock"), "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -630,10 +770,11 @@ def main():
         app.setApplicationName(APP)
         app.setDesktopFileName(APP)
         app.setStyleSheet(STYLE)
+        app.setQuitOnLastWindowClosed(False)
 
-        overlay = Overlay(grab_screen(), load_config())
-        overlay.showFullScreen()
-        overlay.activateWindow()
+        resident = Resident()
+        if "--background" not in sys.argv:
+            resident.grab()
         sys.exit(app.exec())
 
 

@@ -21,10 +21,11 @@ For text that comes out wrong, a screenshot of the area you selected helps a lot
 ```sh
 git clone https://github.com/callmegautam/textgrab.git
 cd textgrab
+pkill -f textgrab.py
 python3 textgrab.py
 ```
 
-Running it from the checkout takes a screenshot and opens the overlay, same as the shortcut. When you are done, `./install.sh` points the shortcut at your checkout.
+TextGrab keeps running in the background after its first launch, and a new launch only wakes that instance. Stop it with `pkill -f textgrab.py` after every code change, otherwise you are testing the old code. When you are done, `./install.sh` points the shortcut at your checkout and restarts it.
 
 ## Code style
 
