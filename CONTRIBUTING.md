@@ -7,7 +7,7 @@ Thanks for wanting to help. TextGrab is a single Python file on purpose, so it s
 Open an issue with:
 
 - What you did, what you expected, and what happened
-- Your distro, desktop (Plasma or GNOME) and its version, Qt and Tesseract versions (`tesseract --version`)
+- Your distro, desktop (Plasma, GNOME, Hyprland or Sway) and its version, Qt and Tesseract versions (`tesseract --version`)
 - The output from running it in a terminal:
 
   ```sh
@@ -37,7 +37,7 @@ On KDE, TextGrab keeps running in the background after its first launch, and a n
   ```
 
 - Check the installer with `shellcheck install.sh`.
-- Add comments only where the reason behind the code is not obvious, such as a Wayland, KDE or GNOME workaround.
+- Add comments only where the reason behind the code is not obvious, such as a Wayland, KDE, GNOME or Hyprland workaround.
 - Keep it dependency light: Qt (PySide6), Tesseract and the standard library.
 
 CI runs the same checks on every push and pull request.

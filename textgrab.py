@@ -707,21 +707,40 @@ def grab_tool():
         os.unlink(path)
 
 
+def grab_grim():
+    res = subprocess.run(["grim", "-t", "ppm", "-"], check=True, timeout=15, capture_output=True)
+    return QImage.fromData(res.stdout, "PPM")
+
+
 def grab_screen():
-    # the portal is about twice as fast as starting spectacle or gnome-screenshot, which are kept as a fallback
-    try:
-        img = grab_portal()
-    except Exception:
-        img = None
-    if img is None or img.isNull():
-        img = grab_tool()
-    if img.isNull():
-        raise RuntimeError("screenshot failed")
-    return img
+    # the portal is about twice as fast as starting spectacle or gnome-screenshot, which are kept as a fallback.
+    # on Hyprland and Sway grim is faster still, and works without a screenshot portal installed
+    grabbers = [grab_portal, grab_tool]
+    if on_wlroots() and shutil.which("grim"):
+        grabbers.insert(0, grab_grim)
+    for grab in grabbers:
+        try:
+            img = grab()
+        except Exception:
+            continue
+        if not img.isNull():
+            return img
+    raise RuntimeError("screenshot failed")
+
+
+def desktops():
+    return os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
 
 
 def on_kde():
-    return "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+    return "KDE" in desktops()
+
+
+def on_wlroots():
+    if {"HYPRLAND", "SWAY"} & set(desktops()):
+        return True
+    # sway started from a TTY does not set XDG_CURRENT_DESKTOP
+    return bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or os.environ.get("SWAYSOCK"))
 
 
 class Resident(QObject):
