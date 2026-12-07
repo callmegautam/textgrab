@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TextGrab
+Comment=Select any part of the screen and copy its text
+Exec=textgrab
+Icon=edit-select-text
+Terminal=false
+Categories=Utility;
+X-KDE-Shortcuts=Meta+Shift+T
