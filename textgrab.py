@@ -28,6 +28,7 @@ import fcntl
 import itertools
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -693,34 +694,43 @@ def grab_portal():
         path.unlink(missing_ok=True)
 
 
-def grab_spectacle():
+def grab_tool():
     fd, path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     try:
-        subprocess.run(["spectacle", "-b", "-n", "-f", "-o", path], check=True, timeout=15, capture_output=True)
-        img = QImage(path)
+        for cmd in (["spectacle", "-b", "-n", "-f", "-o", path], ["gnome-screenshot", "-f", path]):
+            if shutil.which(cmd[0]):
+                subprocess.run(cmd, check=True, timeout=15, capture_output=True)
+                return QImage(path)
+        return QImage()
     finally:
         os.unlink(path)
-    return img
 
 
 def grab_screen():
-    # the portal is about twice as fast as starting spectacle, which is kept as a fallback
+    # the portal is about twice as fast as starting spectacle or gnome-screenshot, which are kept as a fallback
     try:
         img = grab_portal()
     except Exception:
         img = None
     if img is None or img.isNull():
-        img = grab_spectacle()
+        img = grab_tool()
     if img.isNull():
         raise RuntimeError("screenshot failed")
     return img
 
 
+def on_kde():
+    return "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+
+
 class Resident(QObject):
-    def __init__(self):
+    def __init__(self, persistent):
         super().__init__()
+        self.persistent = persistent
         self.overlay = None
+        if not persistent:
+            return
         QLocalServer.removeServer(SOCKET)
         self.server = QLocalServer(self)
         self.server.listen(SOCKET)
@@ -748,6 +758,8 @@ class Resident(QObject):
             shot = grab_screen()
         except Exception as e:
             print(f"{APP}: {e}", file=sys.stderr)
+            if not self.persistent:
+                QTimer.singleShot(0, QApplication.quit)
             return
         self.overlay = Overlay(shot, load_config())
         self.overlay.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -757,9 +769,15 @@ class Resident(QObject):
 
     def on_closed(self):
         self.overlay = None
+        if not self.persistent:
+            QApplication.quit()
 
 
 def main():
+    # GNOME will not focus a window that a background process opens by itself, so there it starts fresh on each press
+    persistent = load_config().get("background", on_kde())
+    if "--background" in sys.argv and not persistent:
+        return
     with open(os.path.join(RUNTIME, f"{APP}.lock"), "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -772,10 +790,12 @@ def main():
         app.setStyleSheet(STYLE)
         app.setQuitOnLastWindowClosed(False)
 
-        resident = Resident()
+        resident = Resident(persistent)
         if "--background" not in sys.argv:
             resident.grab()
-        sys.exit(app.exec())
+        code = app.exec()
+    # skips interpreter teardown, which aborts if an OCR thread from a closed overlay is still running
+    os._exit(code)
 
 
 if __name__ == "__main__":

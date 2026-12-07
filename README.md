@@ -1,8 +1,8 @@
 # TextGrab
 
-Select any part of the screen and get its text on the clipboard. Built for KDE Plasma on Wayland.
+Select any part of the screen and get its text on the clipboard. Built for KDE Plasma and GNOME on Wayland.
 
-Press `Meta+Shift+T`, drag over some text, and it is copied. A small card shows what was read so you can fix it before closing, and your edits are copied too. Works on anything on screen: images, videos, PDFs, apps that don't let you select text.
+Press `Meta+Shift+T` (`Super+Shift+T` on GNOME), drag over some text, and it is copied. A small card shows what was read so you can fix it before closing, and your edits are copied too. Works on anything on screen: images, videos, PDFs, apps that don't let you select text.
 
 ## Features
 
@@ -23,15 +23,15 @@ Press `Meta+Shift+T`, drag over some text, and it is copied. A small card shows 
 
 | Key | Action |
 | --- | --- |
-| `Meta+Shift+T` | Start TextGrab |
+| `Meta+Shift+T` / `Super+Shift+T` | Start TextGrab |
 | `1` to `4` | Switch mode |
 | `Esc` or right click | Cancel or close |
 | `Enter` / `Ctrl+Enter` | Close the result card |
 
 ## Requirements
 
-- KDE Plasma 6 on Wayland
-- PyGObject for fast screen capture through the screenshot portal (Spectacle is used if it is missing)
+- KDE Plasma 6 or GNOME, on Wayland
+- PyGObject for fast screen capture through the screenshot portal (Spectacle or `gnome-screenshot` is used if it is missing)
 - Python 3.10+ and PySide6
 - Tesseract with at least the English language pack
 - `wl-clipboard` (falls back to Qt's clipboard if `wl-copy` is missing)
@@ -42,6 +42,14 @@ On Fedora:
 sudo dnf install python3-pyside6 tesseract tesseract-langpack-eng wl-clipboard
 ```
 
+On Ubuntu:
+
+```sh
+sudo apt install python3-pyside6.qtwidgets python3-pyside6.qtnetwork tesseract-ocr tesseract-ocr-eng wl-clipboard
+```
+
+If your Ubuntu release has no `python3-pyside6` packages (22.04 and older), install PySide6 with pip in a virtual environment instead.
+
 ## Install
 
 ```sh
@@ -50,7 +58,10 @@ cd textgrab
 ./install.sh
 ```
 
-The installer links `textgrab` into `~/.local/bin`, adds a desktop entry, binds `Meta+Shift+T`, and starts TextGrab in the background, also at every login, so the shortcut opens it instantly. The shortcut works after the next login. To use a different key, open System Settings > Keyboard > Shortcuts, find **TextGrab**, and change it there.
+The installer links `textgrab` into `~/.local/bin`, adds a desktop entry and binds the shortcut.
+
+- **KDE:** binds `Meta+Shift+T` and starts TextGrab in the background, also at every login, so the shortcut opens it instantly. The shortcut works after the next login. To change it, open System Settings > Keyboard > Shortcuts and find **TextGrab**.
+- **GNOME:** binds `Super+Shift+T` as a custom shortcut, which works right away. To change it, open Settings > Keyboard > Keyboard Shortcuts > Custom Shortcuts. GNOME may ask once for permission to take screenshots.
 
 ## Configuration
 
@@ -59,16 +70,19 @@ Settings live in `~/.config/textgrab/config.json`:
 ```json
 {
   "mode": "smart",
-  "lang": "eng"
+  "lang": "eng",
+  "background": true
 }
 ```
 
 `lang` is passed to Tesseract. For other languages install the matching langpack and list them, for example `eng+hin`.
 
+`background` keeps TextGrab loaded between uses so it opens faster. It is on by default on KDE and off on GNOME, because GNOME does not give keyboard focus to a window that a background process opens by itself. Off means a fresh start on each press, which takes about a second.
+
 ## How it works
 
-1. TextGrab stays loaded in the background, and the shortcut only wakes it, so nothing has to start up on each press.
-2. It takes a fullscreen screenshot through the desktop's screenshot portal, falling back to Spectacle.
+1. On KDE, TextGrab stays loaded in the background and the shortcut only wakes it, so nothing has to start up on each press.
+2. It takes a fullscreen screenshot through the desktop's screenshot portal, falling back to Spectacle or `gnome-screenshot`.
 3. A fullscreen overlay shows it and lets you drag a region.
 4. The crop is turned grayscale, upscaled if small, inverted if dark, and read by Tesseract.
 5. Tesseract's word boxes are rebuilt into lines and paragraphs, formatted by the current mode, and copied with `wl-copy`.

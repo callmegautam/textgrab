@@ -7,7 +7,7 @@ Thanks for wanting to help. TextGrab is a single Python file on purpose, so it s
 Open an issue with:
 
 - What you did, what you expected, and what happened
-- Your distro, Plasma, Qt and Tesseract versions (`tesseract --version`)
+- Your distro, desktop (Plasma or GNOME) and its version, Qt and Tesseract versions (`tesseract --version`)
 - The output from running it in a terminal:
 
   ```sh
@@ -25,7 +25,7 @@ pkill -f textgrab.py
 python3 textgrab.py
 ```
 
-TextGrab keeps running in the background after its first launch, and a new launch only wakes that instance. Stop it with `pkill -f textgrab.py` after every code change, otherwise you are testing the old code. When you are done, `./install.sh` points the shortcut at your checkout and restarts it.
+On KDE, TextGrab keeps running in the background after its first launch, and a new launch only wakes that instance. Stop it with `pkill -f textgrab.py` after every code change, otherwise you are testing the old code. When you are done, `./install.sh` points the shortcut at your checkout and restarts it.
 
 ## Code style
 
@@ -37,7 +37,7 @@ TextGrab keeps running in the background after its first launch, and a new launc
   ```
 
 - Check the installer with `shellcheck install.sh`.
-- Add comments only where the reason behind the code is not obvious, such as a Wayland or KDE workaround.
+- Add comments only where the reason behind the code is not obvious, such as a Wayland, KDE or GNOME workaround.
 - Keep it dependency light: Qt (PySide6), Tesseract and the standard library.
 
 CI runs the same checks on every push and pull request.
@@ -53,7 +53,7 @@ CI runs the same checks on every push and pull request.
 
 Some things that would be nice to have:
 
-- X11 and other desktops (needs another way to take the screenshot)
+- X11 and other desktops (needs a shortcut setup in `install.sh` and testing)
 - An uninstall option in `install.sh`
 - Better handling of tables and multi column layouts
 - Packaging (RPM, AUR, Flatpak)
