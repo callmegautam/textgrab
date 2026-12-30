@@ -34,6 +34,9 @@ install -d %{buildroot}%{_sysconfdir}/xdg/autostart
 sed -e 's|^Exec=.*|Exec=textgrab --background|' -e '/^X-KDE-Shortcuts=/d' textgrab.desktop \
     > %{buildroot}%{_sysconfdir}/xdg/autostart/textgrab.desktop
 
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/textgrab.desktop
+
 %files
 %license LICENSE
 %doc README.md
@@ -43,5 +46,5 @@ sed -e 's|^Exec=.*|Exec=textgrab --background|' -e '/^X-KDE-Shortcuts=/d' textgr
 %config(noreplace) %{_sysconfdir}/xdg/autostart/textgrab.desktop
 
 %changelog
-* Mon Dec 07 2026 Gautam <callmegautam@users.noreply.github.com> - 0.2.0-1
+* Mon Dec 07 2026 Gautam Suthar <iamgautamsuthar@outlook.com> - 0.2.0-1
 - Initial package
