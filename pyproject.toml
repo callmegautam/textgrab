@@ -1,7 +1,7 @@
 [project]
 name = "textgrab"
 version = "0.2.0"
-description = "Select any part of the screen and copy its text, for KDE Plasma, GNOME, Hyprland and Sway on Wayland"
+description = "Select any part of the screen and copy its text, on Wayland and X11"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

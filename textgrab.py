@@ -31,7 +31,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -39,6 +39,7 @@ from urllib.parse import unquote, urlparse
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QCursor,
     QFontDatabase,
     QImage,
     QKeySequence,
@@ -71,6 +72,14 @@ PILL_FG = QColor("#e4e6ec")
 URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"'()]*[^\s<>\"'().,;:!?]")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 BULLET_RE = re.compile(r"^(?:[-*•·▪‣>]|\d{1,3}[.)]|[a-zA-Z][.)])\s")
+# Tesseract reads a lone "I" as "|". Only fixed before words that follow "I", so shell pipes and table borders survive
+AFTER_I = frozenset(
+    """agree also always am believe can can't cannot could couldn't did didn't do don't feel felt found got guess
+    had have haven't hope just know knew love made mean might must need never really remember saw should started
+    still suppose think thought tried understand use used want wanted was wasn't will wish won't would
+    wouldn't""".split()  # noqa: SIM905, a list of quoted words is much harder to read
+)
+PIPE_CONTRACTION_RE = re.compile(r"^\|(?=['’](?:m|ve|ll|d)$)")
 
 STYLE = """
 #bar, #card {
@@ -113,9 +122,16 @@ def save_config(cfg):
     CONFIG.write_text(json.dumps(cfg, indent=2))
 
 
+def on_x11():
+    return not os.environ.get("WAYLAND_DISPLAY") and bool(os.environ.get("DISPLAY"))
+
+
 def copy_to_clipboard(text):
+    # the Qt clipboard is lost on X11 when TextGrab exits, xclip stays behind to serve it
+    cmd = ["xclip", "-selection", "clipboard"] if on_x11() else ["wl-copy"]
     try:
-        subprocess.run(["wl-copy"], input=text.encode(), check=True, timeout=5)
+        # xclip forks and keeps its output open, so capturing it would hang
+        subprocess.run(cmd, input=text.encode(), check=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         QApplication.clipboard().setText(text)
 
@@ -147,6 +163,26 @@ class Line:
         return out
 
 
+class TableRow(Line):
+    def __init__(self, words, text):
+        super().__init__(words)
+        self.text = text
+
+    def spaced_text(self, char_w):
+        return self.text
+
+    def plain_text(self):
+        return " ".join(w.text for w in self.words)
+
+
+def fix_pipes(words):
+    for word, after in itertools.zip_longest(words, words[1:]):
+        if word.text == "|" and after and after.text.lower().replace("’", "'") in AFTER_I:
+            word.text = "I"
+        else:
+            word.text = PIPE_CONTRACTION_RE.sub("I", word.text)
+
+
 def median(values, default):
     values = sorted(values)
     return values[len(values) // 2] if values else default
@@ -166,7 +202,122 @@ def parse_tsv(tsv):
             continue
         word = Word(text, int(c[6]), int(c[7]), int(c[8]), int(c[9]))
         paras.setdefault((c[2], c[3]), {}).setdefault(c[4], []).append(word)
-    return [[Line(ws) for ws in lines.values()] for lines in paras.values()]
+    for lines in paras.values():
+        for words in lines.values():
+            fix_pipes(words)
+    return arrange([[Line(ws) for ws in lines.values()] for lines in paras.values()])
+
+
+def split_cells(words, gap):
+    cells = [[words[0]]]
+    for prev, cur in pairwise(words):
+        if cur.left - (prev.left + prev.width) > gap:
+            cells.append([])
+        cells[-1].append(cur)
+    return [Line(ws) for ws in cells]
+
+
+def group_rows(cells):
+    rows = []
+    for cell in sorted(cells, key=lambda c: (c.top + c.bottom, c.left)):
+        if rows and (cell.top + cell.bottom) / 2 < rows[-1][0].bottom:
+            rows[-1].append(cell)
+        else:
+            rows.append([cell])
+    return [sorted(row, key=lambda c: c.left) for row in rows]
+
+
+def column_spans(cells, gap):
+    spans = []
+    for cell in sorted(cells, key=lambda c: c.left):
+        if spans and cell.left - spans[-1][1] <= gap:
+            spans[-1][1] = max(spans[-1][1], cell.right)
+        else:
+            spans.append([cell.left, cell.right])
+    return spans
+
+
+def find_grids(rows, lh):
+    gap = 1.2 * lh
+    grids, grid = [], []
+
+    def close():
+        if sum(len(row) > 1 for row in grid) >= 3:
+            grids.append(list(grid))
+        grid.clear()
+
+    for row in rows:
+        if grid and min(c.top for c in row) - max(c.bottom for c in grid[-1]) > 2 * lh:
+            close()
+        cells = [c for r in grid for c in r]
+        columns = len(column_spans(cells + row, gap))
+        # a row with one cell stays only if it sits inside an existing column
+        fits_column = len(row) == 1 and grid and columns == len(column_spans(cells, gap))
+        if len(row) > 1 and columns > 1 or fits_column:
+            grid.append(row)
+        else:
+            close()
+            if len(row) > 1:
+                grid.append(row)
+    close()
+    return grids
+
+
+def layout_grid(rows, lh):
+    cells = [c for row in rows for c in row]
+    spans = column_spans(cells, 1.2 * lh)
+    columns = [[c for c in cells if left <= c.left <= right] for left, right in spans]
+    # long cells mean side by side prose, which is read one column at a time
+    if median([len(c.words) for c in cells], 0) >= 4:
+        paras = []
+        for (left, _), column in zip(spans, columns, strict=True):
+            # otherwise the second column would be written out indented by its distance across the screen
+            column = [Line([replace(w, left=w.left - left + spans[0][0]) for w in c.words]) for c in column]
+            paras.append([column[0]])
+            for prev, cur in pairwise(column):
+                if cur.top - prev.bottom > 0.9 * lh:
+                    paras.append([])
+                paras[-1].append(cur)
+        return paras
+
+    def column_of(cell):
+        return next(i for i, (left, right) in enumerate(spans) if left <= cell.left <= right)
+
+    widths = [max(len(c.text) for c in column) for column in columns]
+    table = []
+    for row in rows:
+        texts = [""] * len(spans)
+        for cell in row:
+            texts[column_of(cell)] = cell.text
+        text = "  ".join(t.ljust(w) for t, w in zip(texts, widths, strict=True)).rstrip()
+        table.append(TableRow([w for cell in row for w in cell.words], text))
+    return [table]
+
+
+def arrange(paras):
+    lines = all_lines(paras)
+    if not lines:
+        return paras
+    lh = line_height(lines)
+    split = [[(line, split_cells(line.words, 1.2 * lh)) for line in para] for para in paras]
+    grids = find_grids(group_rows([c for para in split for _, cells in para for c in cells]), lh)
+    if not grids:
+        return paras
+
+    taken = {id(w) for grid in grids for row in grid for cell in row for w in cell.words}
+    blocks = []
+    for para in split:
+        rest = []
+        for line, cells in para:
+            free = [c for c in cells if not any(id(w) in taken for w in c.words)]
+            rest += [line] if len(free) == len(cells) else free
+        if rest:
+            blocks.append(rest)
+    for grid in grids:
+        top = min(c.top for c in grid[0])
+        at = next((i for i, block in enumerate(blocks) if block[0].top > top), len(blocks))
+        blocks[at:at] = layout_grid(grid, lh)
+    return blocks
 
 
 def prepare(img):
@@ -239,15 +390,16 @@ def join_paragraphs(paras, texts):
     out = texts[0]
     for prev, cur, text in zip(paras, paras[1:], texts[1:], strict=False):
         gap = cur[0].top - prev[-1].bottom
-        out += ("\n\n" if gap > 0.9 * lh else "\n") + text
+        # a large negative gap is the jump from the foot of one column to the top of the next
+        out += ("\n\n" if gap > 0.9 * lh or gap < -lh else "\n") + text
     return out
 
 
 def fmt_single(paras):
-    lines = all_lines(paras)
-    text = lines[0].text
-    for ln in lines[1:]:
-        text = join_lines(text, ln.text)
+    texts = [ln.plain_text() if isinstance(ln, TableRow) else ln.text for ln in all_lines(paras)]
+    text = texts[0]
+    for line in texts[1:]:
+        text = join_lines(text, line)
     return text
 
 
@@ -257,7 +409,9 @@ def fmt_lines(paras):
     left0 = min(ln.left for ln in lines)
     out, prev = [], None
     for ln in lines:
-        if prev and ln.top - prev.bottom > 0.9 * lh:
+        # table rows are spaced wider than text lines
+        limit = (2 if isinstance(ln, TableRow) and isinstance(prev, TableRow) else 0.9) * lh
+        if prev and not -lh <= ln.top - prev.bottom <= limit:
             out.append("")
         indent = min(40, round((ln.left - left0) / cw))
         out.append(" " * indent + ln.spaced_text(cw))
@@ -268,6 +422,9 @@ def fmt_lines(paras):
 def fmt_paragraph(paras):
     texts = []
     for p in paras:
+        if isinstance(p[0], TableRow):
+            texts.append("\n".join(row.plain_text() for row in p))
+            continue
         text = p[0].text
         for ln in p[1:]:
             text = join_lines(text, ln.text)
@@ -290,6 +447,9 @@ def fmt_smart(paras):
     left0 = min(ln.left for ln in lines)
     texts = []
     for p in paras:
+        if isinstance(p[0], TableRow):
+            texts.append("\n".join(row.text for row in p))
+            continue
         left = min(ln.left for ln in p)
         width = max(ln.right for ln in p) - left
         short = sum(len(ln.text) for ln in p) / len(p) < 30
@@ -712,12 +872,19 @@ def grab_grim():
     return QImage.fromData(res.stdout, "PPM")
 
 
+def grab_x11():
+    screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+    return screen.grabWindow(0).toImage()
+
+
 def grab_screen():
     # the portal is about twice as fast as starting spectacle or gnome-screenshot, which are kept as a fallback.
     # on Hyprland and Sway grim is faster still, and works without a screenshot portal installed
     grabbers = [grab_portal, grab_tool]
     if on_wlroots() and shutil.which("grim"):
         grabbers.insert(0, grab_grim)
+    if on_x11():
+        grabbers.insert(0, grab_x11)
     for grab in grabbers:
         try:
             img = grab()
@@ -783,6 +950,10 @@ class Resident(QObject):
         self.overlay = Overlay(shot, load_config())
         self.overlay.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.overlay.destroyed.connect(self.on_closed)
+        if on_x11():
+            # the X11 shot covers one monitor, so the overlay has to open on that same one
+            screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+            self.overlay.setGeometry(screen.geometry())
         self.overlay.showFullScreen()
         self.overlay.activateWindow()
 

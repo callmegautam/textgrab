@@ -7,7 +7,7 @@ Thanks for wanting to help. TextGrab is a single Python file on purpose, so it s
 Open an issue with:
 
 - What you did, what you expected, and what happened
-- Your distro, desktop (Plasma, GNOME, Hyprland or Sway) and its version, Qt and Tesseract versions (`tesseract --version`)
+- Your distro, desktop or window manager, Wayland or X11, Qt and Tesseract versions (`tesseract --version`)
 - The output from running it in a terminal:
 
   ```sh
@@ -53,7 +53,5 @@ CI runs the same checks on every push and pull request.
 
 Some things that would be nice to have:
 
-- X11 and other desktops (needs a shortcut setup in `install.sh` and testing)
-- An uninstall option in `install.sh`
-- Better handling of tables and multi column layouts
-- Packaging (RPM, AUR, Flatpak)
+- Multi monitor capture on X11
+- Packaging (AUR, Flatpak)
