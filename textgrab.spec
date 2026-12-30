@@ -1,5 +1,5 @@
 Name:           textgrab
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Select any part of the screen and copy its text
 License:        MIT
@@ -46,5 +46,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/textgrab.desktop
 %config(noreplace) %{_sysconfdir}/xdg/autostart/textgrab.desktop
 
 %changelog
+* Wed Dec 30 2026 Gautam Suthar <iamgautamsuthar@outlook.com> - 0.3.0-1
+- Tables and columns, X11 and other desktops, uninstall option
+
 * Mon Dec 07 2026 Gautam Suthar <iamgautamsuthar@outlook.com> - 0.2.0-1
 - Initial package

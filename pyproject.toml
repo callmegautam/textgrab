@@ -1,6 +1,6 @@
 [project]
 name = "textgrab"
-version = "0.2.0"
+version = "0.3.0"
 description = "Select any part of the screen and copy its text, on Wayland and X11"
 readme = "README.md"
 license = "MIT"
