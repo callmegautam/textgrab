@@ -60,6 +60,17 @@ If your Ubuntu release has no `python3-pyside6` packages (22.04 and older), inst
 
 ## Install
 
+On Fedora, from COPR:
+
+```sh
+sudo dnf copr enable callmegautam/textgrab
+sudo dnf install textgrab
+```
+
+On KDE, the `Meta+Shift+T` shortcut works after the next login. On other desktops, bind a shortcut to the `textgrab` command yourself. If you installed from source before, run `./install.sh --uninstall` first, because `~/.local/bin` takes precedence.
+
+From source:
+
 ```sh
 git clone https://github.com/callmegautam/textgrab.git
 cd textgrab
